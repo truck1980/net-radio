@@ -89,9 +89,10 @@ const API_HOSTS = ["de1.api.radio-browser.info", "de2.api.radio-browser.info", "
 // 最初から並べるジャンル。queries は Radio Browser の検索条件（複数なら結果をまとめる）
 const PRESETS = [
   { id: "fav", label: "★ お気に入り" },
-  { id: "eng", label: "英語・英会話", queries: [
-      { name: "Learning English" }, { name: "VOA" }, { name: "BBC World Service" },
-      { name: "BBC Radio 4" }, { name: "NPR" }, { tag: "talk", language: "english" } ] },
+  // keepOrder: 検索条件の順（英語学習→BBC→VOA→NPR）を守って並べる
+  { id: "eng", label: "英語・英会話", keepOrder: true, queries: [
+      { name: "Learning English" }, { name: "BBC World Service", language: "english" },
+      { name: "BBC Radio 4" }, { name: "VOA", language: "english" }, { tag: "npr" } ] },
   { id: "jpop", label: "J-POP・邦楽", queries: [ { tag: "jpop" }, { tag: "j-pop" }, { countrycode: "JP", tag: "pop" }, { tag: "japanese" } ] },
   { id: "top40", label: "洋楽ヒット", queries: [ { tag: "top 40", language: "english" }, { tag: "hits", language: "english" }, { tag: "top40" } ] },
   { id: "rock", label: "洋楽ロック", queries: [ { tag: "classic rock" }, { tag: "rock", language: "english" } ] },
@@ -125,14 +126,16 @@ async function searchStations(query) {
 }
 
 // 重複をまとめ、https の局を上に、投票数の多い順に並べる
-function tidy(stations) {
+function tidy(stations, keepOrder) {
   const seen = new Set(); const out = [];
+  stations.forEach((s, i) => s._order = i);
   for (const s of stations) {
     const key = (s.url_resolved || s.url) + "|" + s.name.trim().toLowerCase();
     if (seen.has(s.stationuuid) || seen.has(key)) continue;
     seen.add(s.stationuuid); seen.add(key); out.push(s);
   }
   const secure = s => (s.url_resolved || s.url).startsWith("https") ? 1 : 0;
+  if (keepOrder) return out.sort((a, b) => secure(b) - secure(a) || a._order - b._order).slice(0, 60);
   return out.sort((a, b) => secure(b) - secure(a) || b.votes - a.votes).slice(0, 60);
 }
 
@@ -183,7 +186,7 @@ async function loadPreset(id) {
   try {
     const results = await Promise.all(p.queries.map(q => searchStations(q).catch(() => [])));
     if (activePreset !== id) return;
-    list = tidy(results.flat());
+    list = tidy(results.flat(), p.keepOrder);
     setStatus(`${p.label}：${list.length}局`);
   } catch (e) { setStatus(e.message); }
   renderList();
@@ -256,6 +259,11 @@ audio.addEventListener("error", onFail);
 
 $("playBtn").onclick = () => {
   if (!current) { if (list.length) play(0); return; }
+  if (!audio.src && !hls) {  // 起動直後：前回の局をつなぐ
+    let i = list.findIndex(s => s.stationuuid === current.stationuuid);
+    if (i < 0) { list.unshift(current); renderList(); i = 0; }
+    play(i); return;
+  }
   if (audio.paused) {
     // ラジオは「続きから」ではなく今の放送につなぎ直す
     if (hls) audio.play(); else { const src = audio.src; audio.src = ""; audio.src = src; audio.play().catch(() => {}); }
@@ -288,8 +296,7 @@ $("searchForm").onsubmit = e => { e.preventDefault(); $("q").blur(); doSearch($(
 // ===== 起動 =====
 const v = localStorage.getItem("radio_vol"); if (v) { audio.volume = +v; $("vol").value = v; }
 const last = localStorage.getItem("radio_last_station");
-if (last) { current = JSON.parse(last); $("nowName").textContent = current.name.trim(); setMsg("▶で前回の局を再生");
-  $("playBtn").onclick = (orig => function () { if (!audio.src && !hls && current) { list.some(s => s.stationuuid === current.stationuuid) ? play(list.findIndex(s => s.stationuuid === current.stationuuid)) : (list.unshift(current), play(0)); $("playBtn").onclick = orig; } else orig(); })($("playBtn").onclick); }
+if (last) { current = JSON.parse(last); $("nowName").textContent = current.name.trim(); setMsg("▶で前回の局を再生"); }
 renderChips();
 loadPreset(localStorage.getItem("radio_last_preset") || (favs.length ? "fav" : "eng"));
 </script>
