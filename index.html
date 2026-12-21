@@ -105,7 +105,9 @@ const audio = $("audio");
 let hls = null;
 let list = [];          // 今表示している局
 let current = null;     // 再生中の局
+let currentUrl = "";    // 再生中の局の配信アドレス
 let triedHttps = false;
+let failed = false;     // 再生に失敗した（失敗の知らせを「停止中」で上書きしないため）
 let favs = JSON.parse(localStorage.getItem("radio_favs") || "[]");
 let activePreset = null;
 
@@ -229,12 +231,13 @@ function startUrl(url) {
 }
 
 function play(i) {
-  current = list[i]; triedHttps = false;
+  current = list[i]; triedHttps = false; failed = false;
   let url = current.url_resolved || current.url;
   // 公開ページ（https）からは http の配信が止められやすいので、まず https で試す
   if (location.protocol === "https:" && url.startsWith("http:")) { url = "https:" + url.slice(5); triedHttps = true; }
   $("nowName").textContent = current.name.trim();
   setMsg("つないでいます…");
+  currentUrl = url;
   startUrl(url);
   renderList(); updateMediaSession();
   localStorage.setItem("radio_last_station", JSON.stringify(current));
@@ -243,7 +246,8 @@ function play(i) {
 }
 
 function onFail() {
-  if (!current) return;
+  if (!current || !currentUrl) return;
+  failed = true;
   if (triedHttps && location.protocol === "https:") {
     setMsg("この局は暗号化(https)の配信がなく、このページでは再生できません。次の局を試してください。", true);
   } else {
@@ -252,21 +256,22 @@ function onFail() {
   $("playBtn").textContent = "▶";
 }
 
-audio.addEventListener("playing", () => { setMsg("再生中"); $("playBtn").textContent = "⏸"; });
-audio.addEventListener("pause", () => { $("playBtn").textContent = "▶"; if (current) setMsg("停止中"); });
+audio.addEventListener("playing", () => { failed = false; setMsg("再生中"); $("playBtn").textContent = "⏸"; });
+audio.addEventListener("pause", () => { $("playBtn").textContent = "▶"; if (current && !failed) setMsg("停止中"); });
 audio.addEventListener("waiting", () => setMsg("読み込み中…"));
 audio.addEventListener("error", onFail);
 
 $("playBtn").onclick = () => {
   if (!current) { if (list.length) play(0); return; }
-  if (!audio.src && !hls) {  // 起動直後：前回の局をつなぐ
+  if (!currentUrl) {  // 起動直後：前回の局をつなぐ
     let i = list.findIndex(s => s.stationuuid === current.stationuuid);
     if (i < 0) { list.unshift(current); renderList(); i = 0; }
     play(i); return;
   }
   if (audio.paused) {
+    failed = false; setMsg("つないでいます…");
     // ラジオは「続きから」ではなく今の放送につなぎ直す
-    if (hls) audio.play(); else { const src = audio.src; audio.src = ""; audio.src = src; audio.play().catch(() => {}); }
+    startUrl(currentUrl);
   } else audio.pause();
 };
 function step(d) {
