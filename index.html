@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ネットラジオ</title>
+<meta name="theme-color" content="#14161c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ラジオ">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-512.png">
+<style>
+  :root {
+    --bg: #14161c; --panel: #1d2029; --panel2: #262a36; --line: #323748;
+    --text: #e9ecf2; --sub: #9aa1b2; --accent: #4fb3ff; --star: #ffc94d; --err: #ff7b7b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif; line-height: 1.5; }
+  body { padding: env(safe-area-inset-top) 0 calc(150px + env(safe-area-inset-bottom)); }
+  header { padding: 16px 16px 8px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .search { display: flex; gap: 8px; }
+  .search input { flex: 1; font-size: 16px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .search button { font-size: 16px; padding: 0 16px; border: 0; border-radius: 10px;
+    background: var(--accent); color: #06121f; font-weight: 700; }
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding: 12px 16px 4px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font-size: 14px; cursor: pointer; }
+  .chip.on { background: var(--accent); color: #06121f; border-color: var(--accent); font-weight: 700; }
+  #status { padding: 8px 16px; color: var(--sub); font-size: 13px; min-height: 20px; }
+  ul { list-style: none; margin: 0; padding: 0 12px; }
+  li { display: flex; align-items: center; gap: 12px; padding: 10px; margin-bottom: 6px;
+    background: var(--panel); border-radius: 12px; cursor: pointer; }
+  li.playing { outline: 2px solid var(--accent); }
+  li img, li .noimg { width: 44px; height: 44px; border-radius: 8px; flex: none; object-fit: cover;
+    background: var(--panel2); display: flex; align-items: center; justify-content: center; font-size: 20px; }
+  li .info { flex: 1; min-width: 0; }
+  li .name { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li .meta { font-size: 12px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li .fav { background: none; border: 0; font-size: 22px; color: var(--sub); padding: 4px 6px; cursor: pointer; }
+  li .fav.on { color: var(--star); }
+  .player { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel2);
+    border-top: 1px solid var(--line); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .player .now { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .player .msg { font-size: 12px; color: var(--sub); min-height: 18px; }
+  .player .msg.err { color: var(--err); }
+  .controls { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+  .controls button { width: 52px; height: 52px; border-radius: 50%; border: 0; font-size: 22px;
+    background: var(--accent); color: #06121f; cursor: pointer; }
+  .controls button.sub { width: 42px; height: 42px; font-size: 16px; background: var(--panel); color: var(--text); }
+  .controls input[type=range] { flex: 1; accent-color: var(--accent); }
+  .empty { color: var(--sub); text-align: center; padding: 32px 16px; font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📻 ネットラジオ</h1>
+  <form class="search" id="searchForm">
+    <input id="q" type="search" placeholder="局名・ジャンル（例：jazz, anime, BBC）" enterkeyhint="search">
+    <button type="submit">検索</button>
+  </form>
+</header>
+<div class="chips" id="chips"></div>
+<div id="status"></div>
+<ul id="list"></ul>
+
+<div class="player">
+  <div class="now" id="nowName">局を選んでください</div>
+  <div class="msg" id="nowMsg"></div>
+  <div class="controls">
+    <button class="sub" id="prevBtn" title="前の局">⏮</button>
+    <button id="playBtn" title="再生／停止">▶</button>
+    <button class="sub" id="nextBtn" title="次の局">⏭</button>
+    <input type="range" id="vol" min="0" max="1" step="0.05" value="1" title="音量">
+  </div>
+</div>
+<audio id="audio" preload="none"></audio>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script>
+// ===== 設定 =====
+const API_HOSTS = ["de1.api.radio-browser.info", "de2.api.radio-browser.info", "fi1.api.radio-browser.info", "at1.api.radio-browser.info"];
+// 最初から並べるジャンル。queries は Radio Browser の検索条件（複数なら結果をまとめる）
+const PRESETS = [
+  { id: "fav", label: "★ お気に入り" },
+  { id: "eng", label: "英語・英会話", queries: [
+      { name: "Learning English" }, { name: "VOA" }, { name: "BBC World Service" },
+      { name: "BBC Radio 4" }, { name: "NPR" }, { tag: "talk", language: "english" } ] },
+  { id: "jpop", label: "J-POP・邦楽", queries: [ { tag: "jpop" }, { tag: "j-pop" }, { countrycode: "JP", tag: "pop" }, { tag: "japanese" } ] },
+  { id: "top40", label: "洋楽ヒット", queries: [ { tag: "top 40", language: "english" }, { tag: "hits", language: "english" }, { tag: "top40" } ] },
+  { id: "rock", label: "洋楽ロック", queries: [ { tag: "classic rock" }, { tag: "rock", language: "english" } ] },
+  { id: "8090", label: "80・90年代", queries: [ { tag: "80s" }, { tag: "90s" } ] },
+];
+
+// ===== 状態 =====
+const $ = id => document.getElementById(id);
+const audio = $("audio");
+let hls = null;
+let list = [];          // 今表示している局
+let current = null;     // 再生中の局
+let triedHttps = false;
+let favs = JSON.parse(localStorage.getItem("radio_favs") || "[]");
+let activePreset = null;
+
+// ===== 名簿（Radio Browser）への問い合わせ =====
+async function api(path, params) {
+  const qs = new URLSearchParams(params).toString();
+  for (const host of API_HOSTS) {
+    try {
+      const r = await fetch(`https://${host}/json/${path}?${qs}`);
+      if (r.ok) return await r.json();
+    } catch (e) { /* 次のサーバーへ */ }
+  }
+  throw new Error("ラジオ局の名簿につながりません");
+}
+
+async function searchStations(query) {
+  return api("stations/search", { hidebroken: "true", order: "votes", reverse: "true", limit: "40", ...query });
+}
+
+// 重複をまとめ、https の局を上に、投票数の多い順に並べる
+function tidy(stations) {
+  const seen = new Set(); const out = [];
+  for (const s of stations) {
+    const key = (s.url_resolved || s.url) + "|" + s.name.trim().toLowerCase();
+    if (seen.has(s.stationuuid) || seen.has(key)) continue;
+    seen.add(s.stationuuid); seen.add(key); out.push(s);
+  }
+  const secure = s => (s.url_resolved || s.url).startsWith("https") ? 1 : 0;
+  return out.sort((a, b) => secure(b) - secure(a) || b.votes - a.votes).slice(0, 60);
+}
+
+// ===== 画面 =====
+function renderChips() {
+  $("chips").innerHTML = "";
+  for (const p of PRESETS) {
+    const b = document.createElement("button");
+    b.className = "chip" + (activePreset === p.id ? " on" : "");
+    b.textContent = p.label;
+    b.onclick = () => loadPreset(p.id);
+    $("chips").appendChild(b);
+  }
+}
+
+function renderList() {
+  const ul = $("list"); ul.innerHTML = "";
+  if (!list.length) {
+    ul.innerHTML = `<div class="empty">${activePreset === "fav" ? "お気に入りはまだありません。局の右の☆を押すと登録できます。" : "見つかりませんでした。別の言葉で検索してください。"}</div>`;
+    return;
+  }
+  list.forEach((s, i) => {
+    const li = document.createElement("li");
+    if (current && current.stationuuid === s.stationuuid) li.classList.add("playing");
+    const isFav = favs.some(f => f.stationuuid === s.stationuuid);
+    const tags = (s.tags || "").split(",").filter(Boolean).slice(0, 3).join(" / ");
+    li.innerHTML = `
+      ${s.favicon ? `<img loading="lazy" referrerpolicy="no-referrer" alt="">` : `<div class="noimg">📻</div>`}
+      <div class="info"><div class="name"></div><div class="meta"></div></div>
+      <button class="fav ${isFav ? "on" : ""}" title="お気に入り">${isFav ? "★" : "☆"}</button>`;
+    if (s.favicon) { const img = li.querySelector("img"); img.src = s.favicon; img.onerror = () => img.replaceWith(Object.assign(document.createElement("div"), { className: "noimg", textContent: "📻" })); }
+    li.querySelector(".name").textContent = s.name.trim();
+    li.querySelector(".meta").textContent = [s.country, tags, s.bitrate ? s.bitrate + "kbps" : ""].filter(Boolean).join("・");
+    li.querySelector(".fav").onclick = e => { e.stopPropagation(); toggleFav(s); };
+    li.onclick = () => play(i);
+    ul.appendChild(li);
+  });
+}
+
+function setStatus(t) { $("status").textContent = t; }
+function setMsg(t, err) { $("nowMsg").textContent = t; $("nowMsg").className = "msg" + (err ? " err" : ""); }
+
+async function loadPreset(id) {
+  activePreset = id; renderChips(); localStorage.setItem("radio_last_preset", id);
+  if (id === "fav") { list = favs.slice(); setStatus(`お気に入り ${list.length}局`); renderList(); return; }
+  const p = PRESETS.find(x => x.id === id);
+  setStatus("探しています…"); list = []; renderList();
+  try {
+    const results = await Promise.all(p.queries.map(q => searchStations(q).catch(() => [])));
+    if (activePreset !== id) return;
+    list = tidy(results.flat());
+    setStatus(`${p.label}：${list.length}局`);
+  } catch (e) { setStatus(e.message); }
+  renderList();
+}
+
+async function doSearch(text) {
+  text = text.trim(); if (!text) return;
+  activePreset = null; renderChips(); setStatus("探しています…");
+  try {
+    const [byName, byTag] = await Promise.all([ searchStations({ name: text }), searchStations({ tag: text.toLowerCase() }) ]);
+    list = tidy([...byName, ...byTag]);
+    setStatus(`「${text}」：${list.length}局`);
+  } catch (e) { setStatus(e.message); list = []; }
+  renderList();
+}
+
+function toggleFav(s) {
+  const i = favs.findIndex(f => f.stationuuid === s.stationuuid);
+  if (i >= 0) favs.splice(i, 1);
+  else favs.push({ stationuuid: s.stationuuid, name: s.name, url: s.url, url_resolved: s.url_resolved,
+                   favicon: s.favicon, country: s.country, tags: s.tags, bitrate: s.bitrate, hls: s.hls, votes: s.votes });
+  localStorage.setItem("radio_favs", JSON.stringify(favs));
+  if (activePreset === "fav") list = favs.slice();
+  renderList();
+}
+
+// ===== 再生 =====
+function stopHls() { if (hls) { hls.destroy(); hls = null; } }
+
+function startUrl(url) {
+  stopHls();
+  const isHls = /\.m3u8(\?|$)/i.test(url) || current.hls === 1;
+  if (isHls && !audio.canPlayType("application/vnd.apple.mpegurl") && window.Hls && Hls.isSupported()) {
+    hls = new Hls(); hls.loadSource(url); hls.attachMedia(audio);
+    hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) onFail(); });
+  } else {
+    audio.src = url;
+  }
+  audio.play().catch(() => {});
+}
+
+function play(i) {
+  current = list[i]; triedHttps = false;
+  let url = current.url_resolved || current.url;
+  // 公開ページ（https）からは http の配信が止められやすいので、まず https で試す
+  if (location.protocol === "https:" && url.startsWith("http:")) { url = "https:" + url.slice(5); triedHttps = true; }
+  $("nowName").textContent = current.name.trim();
+  setMsg("つないでいます…");
+  startUrl(url);
+  renderList(); updateMediaSession();
+  localStorage.setItem("radio_last_station", JSON.stringify(current));
+  // 名簿に「聴かれた」ことを知らせる（人気順の参考になる）
+  api("url/" + current.stationuuid, {}).catch(() => {});
+}
+
+function onFail() {
+  if (!current) return;
+  if (triedHttps && location.protocol === "https:") {
+    setMsg("この局は暗号化(https)の配信がなく、このページでは再生できません。次の局を試してください。", true);
+  } else {
+    setMsg("再生できませんでした（局が停止中の可能性）。次の局を試してください。", true);
+  }
+  $("playBtn").textContent = "▶";
+}
+
+audio.addEventListener("playing", () => { setMsg("再生中"); $("playBtn").textContent = "⏸"; });
+audio.addEventListener("pause", () => { $("playBtn").textContent = "▶"; if (current) setMsg("停止中"); });
+audio.addEventListener("waiting", () => setMsg("読み込み中…"));
+audio.addEventListener("error", onFail);
+
+$("playBtn").onclick = () => {
+  if (!current) { if (list.length) play(0); return; }
+  if (audio.paused) {
+    // ラジオは「続きから」ではなく今の放送につなぎ直す
+    if (hls) audio.play(); else { const src = audio.src; audio.src = ""; audio.src = src; audio.play().catch(() => {}); }
+  } else audio.pause();
+};
+function step(d) {
+  if (!list.length) return;
+  const i = current ? list.findIndex(s => s.stationuuid === current.stationuuid) : -1;
+  play((i + d + list.length) % list.length);
+}
+$("prevBtn").onclick = () => step(-1);
+$("nextBtn").onclick = () => step(1);
+$("vol").oninput = e => { audio.volume = +e.target.value; localStorage.setItem("radio_vol", e.target.value); };
+
+// ロック画面・イヤホン・車のボタンから操作できるようにする
+function updateMediaSession() {
+  if (!("mediaSession" in navigator) || !current) return;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: current.name.trim(), artist: "ネットラジオ",
+    artwork: current.favicon ? [{ src: current.favicon, sizes: "512x512" }] : [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }]
+  });
+  navigator.mediaSession.setActionHandler("play", () => $("playBtn").click());
+  navigator.mediaSession.setActionHandler("pause", () => audio.pause());
+  navigator.mediaSession.setActionHandler("previoustrack", () => step(-1));
+  navigator.mediaSession.setActionHandler("nexttrack", () => step(1));
+}
+
+$("searchForm").onsubmit = e => { e.preventDefault(); $("q").blur(); doSearch($("q").value); };
+
+// ===== 起動 =====
+const v = localStorage.getItem("radio_vol"); if (v) { audio.volume = +v; $("vol").value = v; }
+const last = localStorage.getItem("radio_last_station");
+if (last) { current = JSON.parse(last); $("nowName").textContent = current.name.trim(); setMsg("▶で前回の局を再生");
+  $("playBtn").onclick = (orig => function () { if (!audio.src && !hls && current) { list.some(s => s.stationuuid === current.stationuuid) ? play(list.findIndex(s => s.stationuuid === current.stationuuid)) : (list.unshift(current), play(0)); $("playBtn").onclick = orig; } else orig(); })($("playBtn").onclick); }
+renderChips();
+loadPreset(localStorage.getItem("radio_last_preset") || (favs.length ? "fav" : "eng"));
+</script>
+</body>
+</html>
